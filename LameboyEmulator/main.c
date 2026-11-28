@@ -4,24 +4,74 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
+#include <Windows.h>
 #include "isa.h"
 
+/* Stack Depth */
+#define STACK_DEPTH	(16)
 /* Status Register Bit Masks */
 #define STATUS_Z	(0x01)
 #define STATUS_C	(0x02)
+/* Default RNG seed, used when no seed is given or the seed is 0 */
+#define RNG_DEFAULT_SEED	(0xACE1)
+/* Macros for use within vm_step */
+#define STEP_FETCH()		do { if ((o = vm_fetch(m)) == -1) goto eof; } while(0)
+#define STEP_FETCH_REGS()	do { \
+	STEP_FETCH(); \
+	operands = (uint8_t)o; \
+	rd = operands >> 4; \
+	rs = operands & 0x0F; \
+} while(0)
+#define STEP_FETCH_REG()	do { \
+	STEP_FETCH(); \
+	operands = (uint8_t)o; \
+	if (operands >> 4 != 0) goto oprd; \
+	rd = operands & 0x0F; \
+} while(0)
+#define STEP_FETCH_IMM()	do { \
+	STEP_FETCH_REG(); \
+	STEP_FETCH(); \
+	imm = (uint8_t)o; \
+} while(0)
+#define STEP_FETCH_ADDR()	do { \
+	STEP_FETCH(); \
+	rd = o; \
+	STEP_FETCH(); \
+	rs = o; \
+	addr = ((uint16_t)rs << 8) | rd; \
+} while(0)
+#define STEP_FETCH_COORDS() do { \
+	STEP_FETCH_REGS(); \
+	x = m->cpu.reg[rd] % 16; \
+	y = m->cpu.reg[rs] % 16; \
+	byte = (y << 1) | (x >> 3); \
+	mask = 1 << (x & 7); \
+} while(0)
+#define STEP_JUMP()		do { \
+	if (addr >= m->prog_size) goto addr; \
+	m->cpu.pc = addr; \
+} while(0)
+#define STEP_CLEAR_FLAGS()	(m->cpu.status &= ~(STATUS_Z | STATUS_C))
+#define STEP_CHECK_ZERO()	do { \
+	if (m->cpu.reg[rd] == 0) m->cpu.status |= STATUS_Z; \
+} while(0)
 
 /* VM State Enum */
 typedef enum VM_STATE {
 	/* Normal States */
 	VM_RUNNING		= 0x00,
 	VM_HALTED		= 0x01,
+	VM_YIELDED		= 0x02,
 	/* Error States */
-	VM_ERR_NOPR		= 0x02, // Attempted execution without loaded program
-	VM_ERR_EOF		= 0x03, // Attempted fetch beyond program memory
-	VM_ERR_OPCD		= 0x04, // Encountered unimplemented/invalid opcode
-	VM_ERR_OPRD		= 0x05, // Encountered invalid operand encoding
-	VM_ERR_DIVZ		= 0x06,	// Attempted division by zero
-	VM_ERR_ADDR		= 0x07	// Attempted jump outside program memory
+	VM_ERR_NOPR		= 0x03, // Attempted execution without loaded program
+	VM_ERR_EOF		= 0x04, // Attempted fetch beyond program memory
+	VM_ERR_OPCD		= 0x05, // Encountered unimplemented/invalid opcode
+	VM_ERR_OPRD		= 0x06, // Encountered invalid operand encoding
+	VM_ERR_DIVZ		= 0x07,	// Attempted division by zero
+	VM_ERR_ADDR		= 0x08,	// Attempted jump outside program memory
+	VM_ERR_STKO		= 0x09,	// Stack Overflow (CALL when stack full)
+	VM_ERR_STKU		= 0x0A	// Stack Underflow (RET when stack empty)
 } VM_STATE;
 
 /*
@@ -40,6 +90,8 @@ struct vcpu {
 	uint8_t status;
 	VM_STATE code;
 	uint16_t pc;
+	uint16_t stack[STACK_DEPTH];
+	uint8_t depth;
 };
 
 void
@@ -64,9 +116,18 @@ struct vm {
 	uint8_t ram[256];
 	const uint8_t *prog;
 	uint16_t prog_size;
+	uint16_t rng_state;
 	uint8_t fb[32];
 	uint8_t in;
 };
+
+/* Seed the VM's random number generator (called by the host) */
+void
+vm_seed(struct vm *m,
+	uint16_t seed)
+{
+	m->rng_state = seed ? seed : RNG_DEFAULT_SEED;
+}
 
 /* Initialize virtual machine */
 void 
@@ -102,49 +163,27 @@ vm_fetch(struct vm *m)
 	return m->prog[m->cpu.pc++];
 }
 
-/* Macros for use within vm_step */
-#define STEP_FETCH()		do { if ((o = vm_fetch(m)) == -1) goto eof; } while(0)
-#define STEP_FETCH_REGS()	do { \
-	STEP_FETCH(); \
-	operands = (uint8_t)o; \
-	rd = operands >> 4; \
-	rs = operands & 0x0F; \
-} while(0)
-#define STEP_FETCH_REG()	do { \
-	STEP_FETCH(); \
-	operands = (uint8_t)o; \
-	if (operands >> 4 != 0) goto oprd; \
-	rd = operands & 0x0F; \
-} while(0)
-#define STEP_FETCH_IMM()	do { \
-	STEP_FETCH_REG(); \
-	STEP_FETCH(); \
-	imm = (uint8_t)o; \
-} while(0)
-#define STEP_FETCH_ADDR()	do { \
-	STEP_FETCH(); \
-	rd = o; \
-	STEP_FETCH(); \
-	rs = o; \
-	addr = ((uint16_t)rs << 8) | rd; \
-} while(0)
-#define STEP_JUMP()		do { \
-	if (addr >= m->prog_size) goto addr; \
-	m->cpu.pc = addr; \
-} while(0)
-#define STEP_CLEAR_FLAGS()	(m->cpu.status &= ~(STATUS_Z | STATUS_C))
-#define STEP_CHECK_ZERO()	do { \
-	if (m->cpu.reg[rd] == 0) m->cpu.status |= STATUS_Z; \
-} while(0)
+/* Convert packed framebuffer into console character cells */
+void
+fb_rasterize(const uint8_t *fb,
+	CHAR_INFO *raster)
+{
+	for (int i = 0; i < 256; i++) {
+		raster[i].Char.AsciiChar = (fb[i >> 3] & (1 << (i & 7))) ? '@' : ' ';
+		raster[i].Attributes = FOREGROUND_BLUE | FOREGROUND_GREEN | FOREGROUND_RED | FOREGROUND_INTENSITY;
+	}
+}
 
 /* Fetches, decodes, and executes an instruction */
 VM_STATE
 vm_step(struct vm *m)
 {
+	/* VM */
 	int16_t o;
 	uint8_t opcode, operands, rd, rs, imm;
 	uint16_t product, addr;
-
+	uint8_t x, y, byte, mask;
+		
 	if (m->cpu.code != VM_RUNNING) {
 		return m->cpu.code;
 	}
@@ -400,6 +439,52 @@ vm_step(struct vm *m)
 		if (m->cpu.reg[rd] < imm) m->cpu.status |= STATUS_C;
 		if (m->cpu.reg[rd] == imm) m->cpu.status |= STATUS_Z;
 		break;
+	/* Output Instructions */
+	case OP_ON:
+		STEP_FETCH_COORDS();
+		m->fb[byte] |= mask;
+		break;
+	case OP_OFF:
+		STEP_FETCH_COORDS();
+		m->fb[byte] &= ~mask;
+		break;
+	case OP_CLR:
+		memset(m->fb, 0, sizeof(m->fb));
+		break;
+	/* Input Operations */
+	case OP_IN:
+		STEP_FETCH_REG();
+		m->cpu.reg[rd] = m->in;
+		break;
+	case OP_YIELD:
+		return VM_YIELDED;
+		break;
+	case OP_PR:
+		STEP_FETCH_COORDS();
+		STEP_CLEAR_FLAGS();
+		if (!(m->fb[byte] & mask)) m->cpu.status |= STATUS_Z;
+		break;
+	/* Random */
+	case OP_RNG:
+		STEP_FETCH_REG();
+		STEP_CLEAR_FLAGS();
+		m->rng_state = m->rng_state ^ (m->rng_state << 7);
+		m->rng_state = m->rng_state ^ (m->rng_state >> 9);
+		m->rng_state = m->rng_state ^ (m->rng_state << 8);
+		m->cpu.reg[rd] = (uint8_t)(m->rng_state >> 8);
+		STEP_CHECK_ZERO();
+		break;
+	/* Subroutines */
+	case OP_CALL:
+		STEP_FETCH_ADDR();
+		if (m->cpu.depth == STACK_DEPTH) goto stko;
+		m->cpu.stack[m->cpu.depth++] = m->cpu.pc;
+		STEP_JUMP();
+		break;
+	case OP_RET:
+		if (m->cpu.depth == 0) goto stku;
+		m->cpu.pc = m->cpu.stack[--m->cpu.depth];
+		break;
 	default:
 		m->cpu.code = VM_ERR_OPCD;
 	}
@@ -416,6 +501,12 @@ divz:
 addr:
 	m->cpu.code = VM_ERR_ADDR;
 	return m->cpu.code;
+stko:
+	m->cpu.code = VM_ERR_STKO;
+	return m->cpu.code;
+stku:
+	m->cpu.code = VM_ERR_STKU;
+	return m->cpu.code;
 }
 
 /* Repeatedly runs vm_step until execution stops */
@@ -423,7 +514,7 @@ VM_STATE
 vm_run(struct vm *m)
 {
 	while (m->cpu.code == VM_RUNNING) {
-		vm_step(m);
+		if (vm_step(m) == VM_YIELDED) break;
 	}
 	return m->cpu.code;
 } 
@@ -436,29 +527,26 @@ main(int argc,
 	uint8_t *prog;
 	long size;
 	struct vm m;
+	/* Console Emulation */
+	HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+	CHAR_INFO raster[256];
+	COORD fb_size = {16, 16};
+	COORD origin = {0, 0};
 
+	system("clear");
 	/* Open Bytecode File */
-	if (!(file = fopen("out.bin", "rb"))) {
-		fprintf(stderr, "Error: Could not open out.bin\n");
+	if (!(file = fopen(argv[1], "rb"))) {
+		fprintf(stderr, "Error: Could not open program\n");
 		return -1;
 	}
-
-	/* Determine Program Size */
 	fseek(file, 0, SEEK_END);
 	size = ftell(file);
 	rewind(file);
-	if (size <= 0 || size > UINT16_MAX) {
-		fprintf(stderr, "Error: Invalid program size\n");
+	if (!(prog = malloc(size))) {
 		fclose(file);
 		return -1;
 	}
-
-	/* Allocate and Read Program Memory */
-	if (!(prog = (uint8_t *)malloc(size))) {
-		fclose(file);
-		return -1;
-	}
-	if (fread(prog, 1, size, file) != (size_t)size) {
+	if (fread(prog, 1, size, file) != size) {
 		fprintf(stderr, "Error: Could not read program\n");
 		fclose(file);
 		free(prog);
@@ -467,8 +555,28 @@ main(int argc,
 	fclose(file);
 
 	/* Execute Program */
-	vm_load(&m, prog, (uint16_t)size);
-	vm_run(&m);
+	vm_load(&m, prog, (uint16_t)size); // "start" function in arduino
+	vm_seed(&m, (uint16_t)time(NULL));
+
+	while (m.cpu.code == VM_RUNNING) { // "loop" function in arduino
+		vm_run(&m);
+		if (m.cpu.code != VM_RUNNING) break;
+		/* Implementation specific stuff here */
+		/* Output */
+		SMALL_RECT rect = {0, 0, 15, 15};
+		fb_rasterize(m.fb, raster);
+		WriteConsoleOutputA(out, raster, fb_size, origin, &rect);
+		/* Take Input */
+		m.in  = (GetAsyncKeyState('W')      & 0x8000) ? 0x01 : 0;
+		m.in |= (GetAsyncKeyState('A')      & 0x8000) ? 0x02 : 0;
+		m.in |= (GetAsyncKeyState('S')      & 0x8000) ? 0x04 : 0;
+		m.in |= (GetAsyncKeyState('D')      & 0x8000) ? 0x08 : 0;
+		m.in |= (GetAsyncKeyState(VK_UP)    & 0x8000) ? 0x10 : 0;
+		m.in |= (GetAsyncKeyState(VK_LEFT)  & 0x8000) ? 0x20 : 0;
+		m.in |= (GetAsyncKeyState(VK_DOWN)  & 0x8000) ? 0x40 : 0;
+		m.in |= (GetAsyncKeyState(VK_RIGHT) & 0x8000) ? 0x80 : 0;
+		Sleep(100);
+	}
 
 	free(prog);
 	return m.cpu.code == VM_HALTED ? 0 : -1;

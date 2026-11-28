@@ -20,11 +20,8 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="isa.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
-  </ItemGroup>
-  <ItemGroup>
-    <None Include="test.hamad" />
+    <None Include="test.hamad">
+      <Filter>Source Files</Filter>
+    </None>
   </ItemGroup>
 </Project>

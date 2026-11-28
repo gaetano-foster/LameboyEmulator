@@ -89,7 +89,21 @@ static const struct instruction instructions[] = {
 	{"XORI", OP_XORI, F_IMM},
 	{"SHLI", OP_SHLI, F_IMM},
 	{"SHRI", OP_SHRI, F_IMM},
-	{"CMPI", OP_CMPI, F_IMM}
+	{"CMPI", OP_CMPI, F_IMM},
+	/* Output Instructions */
+	{"ON",	 OP_ON,	  F_REGS},
+	{"OFF",	 OP_OFF,  F_REGS},
+	{"CLR",  OP_CLR,  F_NONE},
+	/* Input Instructions */
+	{"IN",	 OP_IN,	  F_REG},
+	{"YIELD",OP_YIELD,F_NONE},
+	{"PR",	 OP_PR,	  F_REGS},
+	/* Random */
+	{"RNG",	 OP_RNG,  F_REG},
+	/* Subroutines */
+	{"CALL", OP_CALL, F_ADDR},
+	{"RET",	 OP_RET,  F_NONE}
+
 };
 
 /* Find instruction metadata by mnemonic */
