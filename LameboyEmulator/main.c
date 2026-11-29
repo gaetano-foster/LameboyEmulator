@@ -537,7 +537,7 @@ main(int argc,
 	system("cls");
 	/* Open Bytecode File */
 	prog_path = argc == 2 ? argv[1] : "game.rom";
-	if (!(file = fopen(argv[1], "rb"))) {
+	if (!(file = fopen(prog_path, "rb"))) {
 		fprintf(stderr, "Error: Could not open program\n");
 		return -1;
 	}
