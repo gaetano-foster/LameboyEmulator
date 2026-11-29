@@ -41,6 +41,12 @@ struct label {
 	uint16_t addr;
 };
 
+/* Named constant or register alias, stored as an operand token */
+struct equate {
+	char name[80];
+	char value[80];
+};
+
 /* Instruction Lookup Table */
 static const struct instruction instructions[] = {
 	/* CPU Control */
@@ -127,6 +133,18 @@ find_label(const std::vector<struct label> &labels,
 	return NULL;
 }
 
+/* Find an EQU value by name, or return NULL if not defined */
+static const char *
+find_equate(const std::vector<struct equate> &equates,
+	const char *name)
+{
+	if (!name) return NULL;
+	for (const auto &eq : equates) {
+		if (!strcmp(eq.name, name)) return eq.value;
+	}
+	return NULL;
+}
+
 /* Determine encoded instruction length in bytes */
 static uint8_t
 instruction_size(enum operand_format format)
@@ -144,22 +162,22 @@ instruction_size(enum operand_format format)
 	return 0;
 }
 
-/*
-Validate label identifier
-
-Labels begin with @ followed by a letter or underscore.
-Subsequent characters may also contain digits.
-*/
+/* Identifiers begin with a letter or underscore, followed by letters, digits or underscores */
 static bool
-valid_label(const char *name)
+valid_identifier(const char *name)
 {
-	if (name[0] != '@') return false;
-	name++;
-	if (!isalpha((unsigned char)*name) && *name != '_') return false;
+	if (!name || (!isalpha((unsigned char)*name) && *name != '_')) return false;
 	for (name++; *name; name++) {
 		if (!isalnum((unsigned char)*name) && *name != '_') return false;
 	}
 	return true;
+}
+
+/* Labels use the same identifier rules with an @ prefix */
+static bool
+valid_label(const char *name)
+{
+	return name && name[0] == '@' && valid_identifier(name + 1);
 }
 
 /*
@@ -240,8 +258,8 @@ assembly_error(unsigned int line,
 /*
 Assemble source file into executable bytecode
 
-First pass: calculate instruction offsets and populate label table.
-Second pass: resolve operands and encode instructions.
+First pass: calculate instruction offsets and collect labels and EQU declarations.
+Second pass: substitute EQU values, resolve operands and encode instructions.
 
 Returns 0 on success or -1 on failure.
 */
@@ -250,6 +268,7 @@ assemble(FILE *src,
 	std::vector<uint8_t> &bytecode)
 {
 	std::vector<struct label> labels;
+	std::vector<struct equate> equates;
 	char buffer[80];
 	const char *space = " \t\r\n";
 	const char *delim = " ,\t\r\n";
@@ -257,7 +276,7 @@ assemble(FILE *src,
 	unsigned int line = 0;
 	int result;
 
-	/* First Pass: Calculate Program Size and Label Addresses */
+	/* First Pass: Calculate Program Size, Label Addresses and EQU Values */
 	while ((result = read_line(src, buffer, sizeof(buffer))) > 0) {
 		char *token = strtok(buffer, space);
 		const struct instruction *ins;
@@ -273,6 +292,27 @@ assemble(FILE *src,
 			strcpy(lbl.name, token);
 			lbl.addr = (uint16_t)offset;
 			labels.push_back(lbl);
+			continue;
+		}
+		/* EQU declarations occupy no bytes in program memory */
+		if (!strcmp(token, "EQU")) {
+			struct equate eq = {};
+			const char *name = strtok(NULL, delim);
+			const char *val = strtok(NULL, delim);
+			unsigned long number;
+			uint8_t reg;
+			if (!name || !val || strtok(NULL, delim))
+				return assembly_error(line, "Expected EQU name, value", token);
+			if (!valid_identifier(name) || parse_register(name, &reg) || !strcmp(name, "EQU"))
+				return assembly_error(line, "Invalid EQU name", name);
+			if (find_equate(equates, name))
+				return assembly_error(line, "Duplicate EQU name", name);
+			/* Accept a numeric literal or register; operand width is checked in pass two */
+			if (!parse_number(val, UINT16_MAX, &number) && !parse_register(val, &reg))
+				return assembly_error(line, "Invalid EQU value", val);
+			strcpy(eq.name, name);
+			strcpy(eq.value, val);
+			equates.push_back(eq);
 			continue;
 		}
 		/* Advance the byte offset by the encoded instruction length */
@@ -296,14 +336,14 @@ assemble(FILE *src,
 	/* Second Pass: Parse Operands and Generate Bytecode */
 	while ((result = read_line(src, buffer, sizeof(buffer))) > 0) {
 		char *token = strtok(buffer, space);
-		char *a, *b, *extra;
+		const char *a, *b, *extra, *replacement;
 		const struct instruction *ins;
 		const struct label *lbl;
 		uint8_t rd, rs;
 		unsigned long value;
 		line++;
-		/* Label addresses have already been resolved */
-		if (!token || token[0] == '@') continue;
+		/* Labels and EQU declarations have already been processed */
+		if (!token || token[0] == '@' || !strcmp(token, "EQU")) continue;
 		if (!(ins = find_instruction(token)))
 			return assembly_error(line, "Unknown instruction", token);
 		/* No instruction accepts more than two operands */
@@ -312,6 +352,9 @@ assemble(FILE *src,
 		extra = b ? strtok(NULL, delim) : NULL;
 		if (extra)
 			return assembly_error(line, "Too many operands", token);
+		/* Substitute named operands before validating their types and widths */
+		if ((replacement = find_equate(equates, a))) a = replacement;
+		if ((replacement = find_equate(equates, b))) b = replacement;
 		/* Encode opcode followed by operands */
 		bytecode.push_back(ins->opcode);
 		switch (ins->format) {
@@ -375,10 +418,10 @@ main(int argc,
 
 	/* Validate Command Line Arguments */
 	if (argc < 2 || argc > 3) {
-		fprintf(stderr, "Usage: %s source.asm [output.bin]\n", argv[0]);
+		fprintf(stderr, "Usage: %s source.asm [output.rom]\n", argv[0]);
 		return -1;
 	}
-	path = argc == 3 ? argv[2] : "out.bin";
+	path = argc == 3 ? argv[2] : "out.rom";
 	if (!strcmp(argv[1], path)) {
 		fprintf(stderr, "(HAMAD) Error: Source and output paths must differ\n");
 		return -1;
