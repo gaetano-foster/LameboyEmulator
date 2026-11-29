@@ -169,7 +169,7 @@ fb_rasterize(const uint8_t *fb,
 	CHAR_INFO *raster)
 {
 	for (int i = 0; i < 256; i++) {
-		raster[i].Char.AsciiChar = (fb[i >> 3] & (1 << (i & 7))) ? '@' : ' ';
+		raster[i].Char.AsciiChar = (fb[i >> 3] & (1 << (i & 7))) ? '@' : '.';
 		raster[i].Attributes = FOREGROUND_BLUE | FOREGROUND_GREEN | FOREGROUND_RED | FOREGROUND_INTENSITY;
 	}
 }
@@ -559,13 +559,6 @@ main(int argc,
 	vm_seed(&m, (uint16_t)time(NULL));
 
 	while (m.cpu.code == VM_RUNNING) { // "loop" function in arduino
-		vm_run(&m);
-		if (m.cpu.code != VM_RUNNING) break;
-		/* Implementation specific stuff here */
-		/* Output */
-		SMALL_RECT rect = {0, 0, 15, 15};
-		fb_rasterize(m.fb, raster);
-		WriteConsoleOutputA(out, raster, fb_size, origin, &rect);
 		/* Take Input */
 		m.in  = (GetAsyncKeyState('W')      & 0x8000) ? 0x01 : 0;
 		m.in |= (GetAsyncKeyState('A')      & 0x8000) ? 0x02 : 0;
@@ -575,6 +568,16 @@ main(int argc,
 		m.in |= (GetAsyncKeyState(VK_LEFT)  & 0x8000) ? 0x20 : 0;
 		m.in |= (GetAsyncKeyState(VK_DOWN)  & 0x8000) ? 0x40 : 0;
 		m.in |= (GetAsyncKeyState(VK_RIGHT) & 0x8000) ? 0x80 : 0;
+
+		/* Run VM Instructions until YIELD */
+		vm_run(&m);
+		if (m.cpu.code != VM_RUNNING) break;
+
+		/* Output */
+		SMALL_RECT rect = {0, 0, 15, 15};
+		fb_rasterize(m.fb, raster);
+		WriteConsoleOutputA(out, raster, fb_size, origin, &rect);
+		/* 100ms Delay */
 		Sleep(100);
 	}
 
