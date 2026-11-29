@@ -421,7 +421,7 @@ main(int argc,
 		fprintf(stderr, "Usage: %s source.asm [output.rom]\n", argv[0]);
 		return -1;
 	}
-	path = argc == 3 ? argv[2] : "out.rom";
+	path = argc == 3 ? argv[2] : "game.rom";
 	if (!strcmp(argv[1], path)) {
 		fprintf(stderr, "(HAMAD) Error: Source and output paths must differ\n");
 		return -1;

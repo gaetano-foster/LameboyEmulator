@@ -527,14 +527,16 @@ main(int argc,
 	uint8_t *prog;
 	long size;
 	struct vm m;
+	const char *prog_path;
 	/* Console Emulation */
 	HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
 	CHAR_INFO raster[256];
 	COORD fb_size = {16, 16};
 	COORD origin = {0, 0};
 
-	system("clear");
+	system("cls");
 	/* Open Bytecode File */
+	prog_path = argc == 2 ? argv[1] : "game.rom";
 	if (!(file = fopen(argv[1], "rb"))) {
 		fprintf(stderr, "Error: Could not open program\n");
 		return -1;

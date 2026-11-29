@@ -131,9 +131,6 @@
   <ItemGroup>
     <ClCompile Include="assembler.cpp" />
   </ItemGroup>
-  <ItemGroup>
-    <None Include="test.hamad" />
-  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
